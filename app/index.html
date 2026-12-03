@@ -796,13 +796,18 @@ function localRead(text, lines) {
   /* Location */
   let bld = LOCATIONS.filter(l => !l.includes("·")).find(b => t.toLowerCase().includes(b.toLowerCase()));
   let exact = !!bld;
-  if (!bld) { const a = BUILDING_ALIASES.find(([re]) => re.test(t)); if (a) bld = a[1]; }
-  const room = /\b(?:room|rm\.?)\s*#?\s*([A-Za-z]?\d{2,4}[A-Za-z]?)\b/i.exec(t) || (bld ? new RegExp(bld.split(" ")[0] + "(?: hall| center| commons)?,?\\s+([A-Za-z]?\\d{2,4})\\b", "i").exec(t) : null);
+  // The building as written ("GSC 250", "CLC 400"), so a room or a quote next to a short name is found too.
+  let named = bld ? bld.split(" ")[0] : null;
+  if (!bld) { const a = BUILDING_ALIASES.find(([re]) => re.test(t)); if (a) { bld = a[1]; named = a[0].exec(t)[0]; } }
+  const room = /\b(?:room|rm\.?)\s*#?\s*([A-Za-z]?\d{2,4}[A-Za-z]?)\b/i.exec(t) || (bld ? new RegExp(named + "(?: hall| center| commons)?,?\\s+([A-Za-z]?\\d{2,4})\\b", "i").exec(t) : null);
   if (bld) {
     // A named space ("Kennedy Auditorium (CLC)") is kept next to the building instead of being dropped.
+    // Words of the building's own name aren't part of it: "Gallagher Student Center Theater" is the Theater.
     const space = !room && /\b([A-Za-z']+(?:[ \t]+[A-Za-z']+)?[ \t]+(?:auditorium|theat(?:er|re)|ballroom|lounge|atrium|gym|forum))\b/i.exec(t);
-    const value = room && !/outdoors/.test(bld) ? `${bld} · Room ${room[1].toUpperCase()}` : space && !/outdoors/.test(bld) ? `${bld} · ${titleCase(space[1])}` : bld;
-    const qm = new RegExp("[^\\n]*" + bld.split(" ")[0] + "[^\\n]*", "i").exec(t);
+    const bldWords = (bld + " the " + named).toLowerCase().split(" ");
+    const spaceName = space && space[1].split(/[ \t]+/).filter((w, i, all) => i === all.length - 1 || !bldWords.includes(w.toLowerCase())).join(" ");
+    const value = room && !/outdoors/.test(bld) ? `${bld} · Room ${room[1].toUpperCase()}` : space && !/outdoors/.test(bld) ? `${bld} · ${titleCase(spaceName).replace(/(^|\s)([a-z])/g, (m, a, c) => a + c.toUpperCase())}` : bld;
+    const qm = new RegExp("[^\\n]*" + named + "[^\\n]*", "i").exec(t);
     set("location", value, qm ? qm[0].trim() : bld, { sure: !ocr && exact && LOCATIONS.includes(value) });
   } else if (room) {
     out.location = { value: null, quote: room[0], sure: false, question: `The flyer says ${room[0]}. Which building?` };
@@ -1064,8 +1069,9 @@ function startFromPast(entry) {
   for (const f of FIELDS) {
     const v = entry.values[f.k];
     if (f.k === "date" || f.k === "start" || f.k === "end" || f.k === "image" || isEmpty(v)) continue;
-    // Keep today's saved organization details instead of the old post's copy.
-    if (ORG_KEYS[f.k] && d.fields[f.k] && d.fields[f.k].src === "org") continue;
+    // Keep today's saved organization details instead of the old post's copy. An example post's are made up,
+    // so they're never copied: a blank advisor is asked for instead of posting "Prof. Jordan Hale".
+    if (ORG_KEYS[f.k] && ((d.fields[f.k] && d.fields[f.k].src === "org") || entry.example)) continue;
     d.fields[f.k] = { value: Array.isArray(v) ? v.slice() : v, src: "past", sure: true, ok: false };
   }
   d.pastTitle = entry.values.title;
@@ -1322,6 +1328,10 @@ function scrIntro() {
       h("p", { class: "fine-print" }, "Not affiliated with Xavier University or CampusGroups.")))];
 }
 
+/* "Smith Hall, Room 204" (as the hint shows) is saved as "Smith Hall · Room 204", the way the location list
+   writes it, so the usual room doesn't get flagged as an unknown building on Review. Anything else is kept as typed. */
+function cleanRoom(r) { const l = r ? localRead(r).location : null; return (l && l.value) || r; }
+
 function scrSignin() {
   const u = saved.user || {}, o = saved.org && !saved.org.example ? saved.org : {};
   const inp = (id, label, val, attrs = {}) => h("div", { class: "field" },
@@ -1350,7 +1360,7 @@ function scrSignin() {
     }
     if (first) { first.focus(); return; }
     saved.user = { name: v.name, email: v.email, signedInAt: new Date().toISOString() };
-    saved.org = { name: v.org, advisor: v.advisor || o.advisor || "", email: o.email || v.email, room: v.room || o.room || "" };
+    saved.org = { name: v.org, advisor: v.advisor || o.advisor || "", email: o.email || v.email, room: cleanRoom(v.room) || o.room || "" };
     delete saved.lookingAround;
     persist(); toast("Signed in"); go("home");
   };
@@ -1580,7 +1590,7 @@ function scrOrg() {
   const inp = (id, label, val, type = "text") => h("div", { class: "field" }, h("label", { class: "label", for: id }, label), h("input", { id, type, value: o.example ? "" : (val || ""), placeholder: val || "" }));
   const save = () => {
     const get = id => document.getElementById(id).value.trim();
-    const next = { name: get("org-name"), advisor: get("org-advisor"), email: get("org-email"), room: get("org-room") };
+    const next = { name: get("org-name"), advisor: get("org-advisor"), email: get("org-email"), room: cleanRoom(get("org-room")) };
     if (o.example) for (const k of Object.keys(next)) if (!next[k]) next[k] = o[k];
     saved.org = next; persist(); toast("Saved"); go("home");
   };
@@ -1704,7 +1714,9 @@ function render() {
   saveDraft();
   /* Keep the phone's back button inside the app: each screen is a #name in the address. */
   const want = S.screen === "home" ? "" : S.screen;
-  if (location.hash.slice(1) !== want) { try { if (want) location.hash = want; else history.replaceState(null, "", location.pathname + location.search); } catch (e) {} }
+  // When the back button lands on a screen that redirects (Reading goes to New event), replace that entry
+  // instead of adding one, or every Back lands on Reading again and the student can't get out.
+  if (location.hash.slice(1) !== want) { try { if (want && !S.fromHistory) location.hash = want; else history.replaceState(null, "", want ? "#" + want : location.pathname + location.search); } catch (e) {} }
 }
 window.addEventListener("hashchange", () => {
   const t = location.hash.slice(1) || "home";
@@ -1716,7 +1728,7 @@ window.addEventListener("hashchange", () => {
   // Back from Review lands on "questions" with every question answered. Show the last one instead of
   // bouncing straight back to Review, which trapped the back button.
   if (t === "questions" && !S.queue[S.qi] && S.queue.length) S.qi = S.queue.length - 1;
-  S.error = null; render();
+  S.error = null; S.fromHistory = true; render(); S.fromHistory = false;
 });
 
 /* ---------- Results: the numbers Problem.md says decide whether PostCheck works ---------- */
@@ -1730,7 +1742,7 @@ function scrResults() {
   const stat = (num, label, note) => h("div", { class: "stat" }, h("b", {}, num), h("span", { class: "label" }, label), note ? h("span", { class: "caption" }, note) : null);
   const ORIGIN = { flyer: "Flyer", text: "Typed text", past: "Past event" };
   return [bar("Your results", backBtn("home")), h("main", { class: "screen" },
-    h("p", { class: "muted" }, "Problem.md calls a post solved when every field matches, staff don't send it back, and it takes no longer than 10–15 minutes by hand."),
+    h("p", { class: "muted" }, "A post counts as solved when every field matches, staff don't send it back, and it takes no longer than posting by hand (10–15 minutes)."),
     posts.length ? h("div", { class: "stats" },
       stat(median != null ? fmtMin(median) : "–", "Median time per post", median != null ? (median <= 10 ? "Under the 10–15 min by hand" : median <= 15 ? "Within the 10–15 min by hand" : "Slower than by hand") : null),
       stat(String(fixes), "Wrong details caught", "Fields you changed after PostCheck read them"),
