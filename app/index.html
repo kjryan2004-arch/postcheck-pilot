@@ -49,6 +49,7 @@ body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-a
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 :focus-visible { outline: 3px solid var(--sun-edge); outline-offset: 2px; border-radius: 6px; }
+h1[tabindex="-1"]:focus, h2[tabindex="-1"]:focus { outline: none; } /* headings get focus only so screen readers announce the screen */
 p { margin: 0; }
 
 .app { max-width: 440px; min-height: 100%; margin: 0 auto; background: var(--paper); display: flex; flex-direction: column; }
@@ -346,7 +347,7 @@ body.dragging .app { outline: 3px dashed var(--blue); outline-offset: -14px; }
 }
 </style>
 
-<div class="app" id="app" aria-live="polite"></div>
+<div class="app" id="app"></div>
 <input type="file" id="pick-camera" class="sr" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
 <input type="file" id="pick-file" class="sr" accept="image/png,image/jpeg,image/webp,application/pdf" tabindex="-1" aria-hidden="true">
 
@@ -709,7 +710,22 @@ function localRead(text, lines) {
   const wordy = l => { const s = l.text.replace(/\s+/g, ""); return s.length >= 3 && (s.match(/[A-Za-z]/g) || []).length / s.length >= 0.75 && /[A-Za-z]{3}/.test(s) && !(l.conf < 60); };
   const titleable = L.filter(l => l.hgt && wordy(l));
   if (ocr && titleable.length) { const max = Math.max(...titleable.map(l => l.hgt)); titleLines = titleable.filter(l => l.hgt >= max * 0.68).slice(0, 3); }
-  else if (L[0]) titleLines = [L[0]];
+  else if (L[0]) {
+    // Typed as one run-on line ("Trivia Night. Thursday Mar 18, 7 PM, ..."): the first sentence is the title and
+    // the rest goes on to the description. Abbreviations and initials ("Dr.", "St.", "p.m.") don't end a sentence.
+    if (!ocr) {
+      const re = /[.!?](?=\s+\S)/g; let m;
+      while ((m = re.exec(L[0].text))) {
+        const head = L[0].text.slice(0, m.index + 1), tail = L[0].text.slice(m.index + 1).trim();
+        const lastWord = (head.match(/(\S+)[.!?]$/) || [])[1] || "";
+        if (/^(dr|mr|mrs|ms|st|prof|jr|sr|vs|rev|fr|sgt|no|rm|ft|mt|[a-z]|[a-z]\.[a-z])$/i.test(lastWord)) continue;
+        if (head.replace(/[^A-Za-z]/g, "").length < 3) continue;
+        L.splice(0, 1, { text: head }, { text: tail });
+        break;
+      }
+    }
+    titleLines = [L[0]];
+  }
   if (titleLines.length) {
     const title = titleCase(titleLines.map(l => l.text).join(" ").replace(/\s+/g, " ").replace(/[.:]+$/, "")).slice(0, 90);
     titleLines.forEach(l => used.add(l));
@@ -1165,7 +1181,7 @@ async function pdfToImage(file) {
 }
 function sampleFlyer() {
   const c = document.createElement("canvas"); c.width = 900; c.height = 1200; const x = c.getContext("2d");
-  x.fillStyle = "#1E2A3A"; x.fillRect(0, 0, 900, 1200);
+  x.fillStyle = "#34164A"; x.fillRect(0, 0, 900, 1200);
   x.fillStyle = "#F4C95D"; x.fillRect(70, 90, 120, 10);
   x.textBaseline = "alphabetic"; x.fillStyle = "#F4C95D"; x.font = "600 30px Inter, Arial, sans-serif";
   x.fillText("Marketing Club presents", 70, 160);
@@ -1178,7 +1194,7 @@ function sampleFlyer() {
   x.fillText("Thursday · 7 PM", 70, 820);
   x.font = "400 44px Inter, Arial, sans-serif"; x.fillText("Smith Hall, Room 204", 70, 890);
   x.fillStyle = "#F4C95D"; x.beginPath(); x.arc(720, 1010, 110, 0, Math.PI * 2); x.fill();
-  x.fillStyle = "#1E2A3A"; x.font = "600 44px Inter, Arial, sans-serif"; x.textAlign = "center";
+  x.fillStyle = "#34164A"; x.font = "600 44px Inter, Arial, sans-serif"; x.textAlign = "center";
   x.fillText("Free", 720, 1000); x.fillText("pizza", 720, 1050);
   x.textAlign = "left"; x.fillStyle = "#C9D3E0"; x.font = "400 30px Inter, Arial, sans-serif";
   x.fillText("All majors welcome", 70, 1100);
@@ -1583,10 +1599,21 @@ function signOut() {
 }
 
 /* ---------- Sheets ---------- */
-function closeSheet() { document.querySelectorAll(".scrim").forEach(s => s.remove()); }
+let sheetOpener = null;
+function closeSheet() {
+  const open = document.querySelectorAll(".scrim");
+  open.forEach(s => s.remove());
+  // Hand focus back to the button that opened the sheet, so a screen reader or keyboard user isn't dropped at the top.
+  if (open.length && sheetOpener && sheetOpener.isConnected) sheetOpener.focus({ preventScroll: true });
+  sheetOpener = null;
+}
 function sheet(...kids) {
   closeSheet();
-  const sc = h("div", { class: "scrim", onclick: e => { if (e.target === sc) closeSheet(); } }, h("div", { class: "sheet", role: "dialog", "aria-modal": "true" }, ...kids));
+  sheetOpener = document.activeElement;
+  const box = h("div", { class: "sheet", role: "dialog", "aria-modal": "true" }, ...kids);
+  const title = box.querySelector("h2");
+  if (title) { title.id = "sheet-title"; box.setAttribute("aria-labelledby", "sheet-title"); }
+  const sc = h("div", { class: "scrim", onclick: e => { if (e.target === sc) closeSheet(); } }, box);
   document.body.append(sc);
   const first = sc.querySelector("input, textarea, button.choice, button.chip");
   if (first) setTimeout(() => first.focus(), 50);
@@ -1623,7 +1650,35 @@ function openZoom(box) {
 
 /* ---------- Render ---------- */
 const SCREENS = { intro: scrIntro, signin: scrSignin, home: scrHome, add: scrAdd, text: scrText, past: scrPast, reading: scrReading, questions: scrQuestions, review: scrReview, posted: scrPosted, org: scrOrg, results: scrResults };
+/* Focus after a render. Each render rebuilds the screen, which drops focus to the top of the page.
+   On a new screen (or a new question), move focus to its heading so a screen reader announces where you are.
+   On the same screen (a check toggled, a chip pressed), put focus back on the same control. */
+let shownKey = null;
+const FOCUSABLE = "button, input, select, textarea, a[href]";
+const focusKey = el => el.tagName + "|" + (el.id || el.getAttribute("aria-label") || el.textContent.trim().slice(0, 60));
+function noteFocus() {
+  const a = document.activeElement;
+  if (!a || !$app.contains(a) || a === $app) return null;
+  if (a.matches("h1, h2")) return { heading: true };
+  const all = [...$app.querySelectorAll(FOCUSABLE)];
+  const key = focusKey(a);
+  return { key, nth: all.filter(x => focusKey(x) === key).indexOf(a), idx: all.indexOf(a) };
+}
+function restoreFocus(was, newScreen) {
+  if (document.querySelector(".scrim")) return; // a sheet is open and owns focus
+  if (newScreen || (was && was.heading)) {
+    // The screen's own heading (the question, the event title) says more than the top bar's title.
+    const head = $app.querySelector("main .h-title") || $app.querySelector(".h-display") || $app.querySelector("main h1") || $app.querySelector("h1");
+    if (head) { head.setAttribute("tabindex", "-1"); head.focus({ preventScroll: true }); }
+    return;
+  }
+  if (!was) return;
+  const all = [...$app.querySelectorAll(FOCUSABLE)];
+  const el = all.filter(x => focusKey(x) === was.key)[was.nth] || all[was.idx];
+  if (el) el.focus({ preventScroll: true });
+}
 function render() {
+  const was = noteFocus();
   if (needsIntro() && !["intro", "signin"].includes(S.screen)) S.screen = "intro";
   if (S.screen === "intro" && !needsIntro()) S.screen = "home";
   if (["reading", "questions", "review"].includes(S.screen) && !S.draft) S.screen = "home";
@@ -1640,8 +1695,12 @@ function render() {
       h("div", { class: "actions" },
         h("button", { class: "btn primary block", type: "button", onclick: () => { S.draft = null; S.error = null; go("home"); } }, "Go home"),
         h("button", { class: "btn quiet block", type: "button", onclick: () => { clearDraft(); S.draft = null; S.error = null; go("home"); } }, "Discard the unfinished post"))));
+    shownKey = "error"; restoreFocus(null, true);
     return;
   }
+  const key = S.screen + (S.screen === "questions" ? S.qi : "");
+  restoreFocus(was, shownKey !== null && key !== shownKey); // not on first load: leave the page as the browser opens it
+  shownKey = key;
   saveDraft();
   /* Keep the phone's back button inside the app: each screen is a #name in the address. */
   const want = S.screen === "home" ? "" : S.screen;
