@@ -5,6 +5,7 @@ PostCheck reads an event flyer, fills in the fields of EngageXU's Create Event f
 - **Website:** https://kjryan2004-arch.github.io/postcheck-pilot/
 - **App:** https://kjryan2004-arch.github.io/postcheck-pilot/app/
 - **Ads:** https://kjryan2004-arch.github.io/postcheck-pilot/videos/
+- **What changed:** [CHANGELOG.md](CHANGELOG.md)
 
 | Ad | Length | Watch |
 |---|---|---|
